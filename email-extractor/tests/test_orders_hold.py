@@ -1023,11 +1023,9 @@ def test_place_rejects_matched_none(pg, env):
 
 # --- #513: a date-conflict hold stores no decisions — its items must not be lost --------
 
-def test_a_date_conflict_hold_ships_its_items_once_the_date_is_confirmed(pg, env):
-    """The date-conflict branch holds BEFORE product matching (`decisions=[]`). Answering the
-    date used to release an EMPTY order — "Žiadnu položku sa nedalo priradiť ku karte" —
-    35 holds in 30 days. The stored order's items must be decided on release."""
-    rec = Recorder()
+def _date_conflict_hold(pg, env, rec):
+    """A real pipeline run that holds on a date conflict: the text writes 04.08., the model
+    says 05.08. — held BEFORE product matching, so `decisions=[]` is stored."""
     extract_answer = {
         "senderName": "Sklad", "senderEmail": "sklad@pekaren.sk",
         "companyName": "Pekáreň Testovacia s.r.o.", "isChangeRequest": False, "notes": "",
@@ -1043,9 +1041,39 @@ def test_a_date_conflict_hold_ships_its_items_once_the_date_is_confirmed(pg, env
     pg.execute("UPDATE order_questions SET status = 'answered', answered_by = 'sklad', "
                "answered_at = now(), answer = '{\"choice\": \"05.08.2026\"}' WHERE id = %s",
                (q["id"],))
-    released = hold.release_for_question(pg, _cfg(), q["id"], upload=rec.upload,
-                                         post=rec.post)
+    return q["id"]
+
+
+def test_a_date_conflict_hold_ships_its_items_once_the_date_is_confirmed(pg, env):
+    """The date-conflict branch holds BEFORE product matching (`decisions=[]`). Answering the
+    date used to release an EMPTY order — "Žiadnu položku sa nedalo priradiť ku karte" —
+    35 holds in 30 days. The stored order's items must be decided on release: a wording
+    this customer's history knows ships right away."""
+    from app.orders import memory
+    for day in ("2026-07-20", "2026-07-22", "2026-07-24"):
+        memory.remember(pg, "2000000000001", "rožok 50g", "G50", "Rožok štandart 50g",
+                        delivered_on=day)
+    rec = Recorder()
+    qid = _date_conflict_hold(pg, env, rec)
+    released = hold.release_for_question(pg, _cfg(), qid, upload=rec.upload, post=rec.post)
     assert len(released) == 1 and released[0]["status"] == "ok", released
     assert len(rec.uploads) == 1
     content = rec.uploads[0][1]
     assert content.count("LIN") == 1 and "120.000" in content
+
+
+def test_a_date_conflict_hold_asks_an_unknown_line_instead_of_shipping_it_empty(pg, env):
+    """No history for the wording: the line becomes an item question and the order stays
+    held — answering it ships the complete order (never an empty "zadať ručne")."""
+    rec = Recorder()
+    qid = _date_conflict_hold(pg, env, rec)
+    released = hold.release_for_question(pg, _cfg(), qid, upload=rec.upload, post=rec.post)
+    assert released and released[0]["status"] == "held"
+    assert rec.uploads == []
+    item_q = next(q for q in teach.open_questions(pg) if q.get("kind", "item") == "item")
+    assert item_q["wording"] == "rožok 50g"
+    teach.answer(pg, item_q["id"], gtin="G50", card="Rožok štandart 50g", by="sklad")
+    released = hold.release_for_question(pg, _cfg(), item_q["id"], upload=rec.upload,
+                                         post=rec.post)
+    assert released and released[0]["status"] == "ok", released
+    assert len(rec.uploads) == 1 and "120.000" in rec.uploads[0][1]

@@ -14,6 +14,7 @@ from .hold_place import (  # noqa: F401 (used below)
     _db_today,
     _dump_decisions,
     _load_decisions,
+    decisions_for_release,
     get,
     is_past_deadline,
 )
@@ -218,7 +219,7 @@ def _release_locked(conn, cfg, hid: int, upload, post) -> dict | None:
         # `_redecide` a few lines earlier; the SAME dict lets `_ask_still_ambiguous`
         # reuse it instead of paying for the identical lookup twice.
         recalled_cache: dict = {}
-        loaded = _load_decisions(row["decisions"])
+        loaded = decisions_for_release(row)      # #513: never an empty date-conflict hold
         # #360: apply every answered item-question's confirmed quantity (from
         # order_questions.quantity) BEFORE redecide, so a correction on ANY of the order's
         # questions — not just the last one answered — flows through the ship path and any
