@@ -234,9 +234,11 @@ def test_a_stale_quoted_order_re_dated_by_the_model_is_held_not_dropped():
     dc = result.get("date_conflict")
     assert dc and [25, 7] in [list(w) for w in dc["written"]]
     # candidate ORDER is pinned here (the model date 08.08. differs from the next-future
-    # written dates, unlike the typo case): the next-future written days come first, SOONEST
-    # first (22.08. before 25.08.), then the model's own date, then mail+7 days.
-    assert dc["candidates"] == ["22.08.2026", "25.08.2026", "08.08.2026", "10.08.2026"]
+    # written date, unlike the typo case): the next-future written day comes first, then the
+    # model's own date, then mail+7 days. #513: "22.7." only appears in the QUOTED
+    # attribution line ("> Dna 22.7.2026 napisal:"), so it is no written day of this mail
+    # any more and offers no 22.08. candidate.
+    assert dc["candidates"] == ["25.08.2026", "08.08.2026", "10.08.2026"]
     # the invented date may be OFFERED as a candidate, but is never ASSERTED as the final
     # delivery date the way the live incident's "objednávka je na 08.08.2026" did.
     assert "objednávka je na 08.08" not in json.dumps(result)
