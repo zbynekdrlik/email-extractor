@@ -51,6 +51,7 @@ from .hold_place import (  # noqa: F401 (facade re-export)
     _dump_decisions,
     _load_decisions,
     _row,
+    decisions_for_release,
     get,
     has_open,
     is_past_deadline,

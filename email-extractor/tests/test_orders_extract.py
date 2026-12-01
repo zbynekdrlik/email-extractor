@@ -880,3 +880,26 @@ def test_own_text_keeps_the_attachments_after_dropping_the_quoted_thread():
     own = extract.own_text(text)
     assert "posielam objednávku" in own and "Dodanie 5.12.2026" in own
     assert "24. 11." not in own and "November 10" not in own and "> " not in own
+
+
+def test_own_text_keeps_a_body_that_opens_with_a_date_line():
+    text = ("Subject: Objednávka\n\nFrom: sklad@pekaren.sk\n\nBody: Od: Pekáreň Martin\n"
+            "Dátum: 4.12.2026\n10x rožok\n")
+    own = extract.own_text(text)
+    assert "4.12.2026" in own and "10x rožok" in own
+
+
+def test_own_text_of_an_all_quoted_mail_is_the_quoted_order():
+    """#163/#420: a bare forward of an old order must still ground on its quoted days."""
+    text = ("Subject: Fwd: objednávka\n\nFrom: x@y.sk\n\nBody: \n\n"
+            "> Dna 22.7.2026 napisal:\n> prosim na sobotu 25.7.:\n> 10x rozok\n")
+    assert extract.own_text(text) == text
+    assert extract.date_ground_conflict("08.08.2026", text)
+
+
+def test_own_text_cuts_a_czech_wrapped_attribution():
+    text = ("Subject: Re: obj\n\nFrom: x@y.cz\n\nBody: posílám objednávku\n5x rohlík\n\n"
+            "V út 24. 11. 2026 v 9:01 Jana Nováková\n<jana@y.cz>\nnapsala:\n"
+            "obj na 26.11.\n")
+    own = extract.own_text(text)
+    assert "5x rohlík" in own and "24. 11." not in own and "26.11." not in own

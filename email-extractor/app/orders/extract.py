@@ -563,7 +563,7 @@ def _days_in(text: str) -> set[tuple[int, int]]:
 # writes NOW. Date grounding read them as written days and held every such reply as a date
 # conflict (Foyer msg 22510, 35 holds in 30 days).
 _ATTACHMENTS_MARK = "\n\nAttachments:\n"
-_ATTRIBUTION_START = re.compile(r"^\s*(dňa|dna|on)\b", re.IGNORECASE)
+_ATTRIBUTION_START = re.compile(r"^\s*(dňa|dna|on|v|am)\b", re.IGNORECASE)
 _ATTRIBUTION_VERB = re.compile(r"\b(nap[ií]sal|wrote|schrieb|napsal)", re.IGNORECASE)
 _HISTORY_MARKER = re.compile(
     r"^\s*-{2,}\s*(original message|p[ôo]vodn[áa] spr[áa]va|forwarded message|"
@@ -577,11 +577,10 @@ def _history_starts(lines: list[str], i: int) -> bool:
     if _HISTORY_MARKER.match(line):
         return True
     if _ATTRIBUTION_START.match(line):
-        # the attribution often wraps: "Dňa … <mail>" / "> napísala(a):" on the next line
-        return bool(_ATTRIBUTION_VERB.search(line)) or (
-            i + 1 < len(lines) and bool(_ATTRIBUTION_VERB.search(lines[i + 1])))
+        # the attribution often wraps: "Dňa … <mail>" / "> napísala(a):" on a later line
+        return any(_ATTRIBUTION_VERB.search(nxt) for nxt in lines[i:i + 3])
     if _HEADER_FROM.match(line):
-        return any(_HEADER_SENT.match(nxt) for nxt in lines[i + 1:i + 4])
+        return any(_HEADER_SENT.match(nxt) for nxt in lines[i + 1:i + 3])
     return False
 
 
@@ -592,13 +591,22 @@ def own_text(text: str) -> str:
     text = text or ""
     head, sep, tail = text.partition(_ATTACHMENTS_MARK)
     lines = head.split("\n")
+    # the envelope (Subject/From before "Body:") is never reply history
+    body_at = next((i for i, ln in enumerate(lines) if ln.startswith("Body:")), 0)
     kept: list[str] = []
+    own_body = False
     for i, line in enumerate(lines):
-        if _history_starts(lines, i):
+        if i > body_at and _history_starts(lines, i):
             break
         if line.lstrip().startswith(">"):
             continue
         kept.append(line)
+        if i >= body_at and line.removeprefix("Body:").strip():
+            own_body = True
+    if not own_body:
+        # nothing of its own (a bare forward / an all-quoted mail the #155 unquote kept):
+        # the quoted text IS the order — keep grounding it on that (#163/#420)
+        return text
     return "\n".join(kept) + (sep + tail if sep else "")
 
 # --- a body that is quoted from line one is the order itself (#155) ---------

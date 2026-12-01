@@ -54,7 +54,7 @@ def decisions_for_release(row: dict) -> list:
                      note="Objednávka čakala na potvrdenie dátumu — položka sa páruje "
                           "až pri uvoľnení.",
                      quantity=i.get("quantity"), unit=i.get("unit") or "ks")
-            for i in items if str(i.get("name") or "").strip()]
+            for i in items]   # a blank name too: it is asked/unaskable, never silently dropped
 
 
 def _load_decisions(rows: list[dict]):

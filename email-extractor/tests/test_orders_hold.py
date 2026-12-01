@@ -1077,3 +1077,10 @@ def test_a_date_conflict_hold_asks_an_unknown_line_instead_of_shipping_it_empty(
                                          post=rec.post)
     assert released and released[0]["status"] == "ok", released
     assert len(rec.uploads) == 1 and "120.000" in rec.uploads[0][1]
+
+
+def test_decisions_for_release_never_drops_a_blank_name_item():
+    rows = hold.decisions_for_release(
+        {"decisions": [], "order": {"items": [{"name": "rožok", "quantity": 2},
+                                              {"name": "", "quantity": 3}]}})
+    assert len(rows) == 2 and all(d.gtin is None for d in rows)
