@@ -556,6 +556,59 @@ def _days_in(text: str) -> set[tuple[int, int]]:
     return strict | _announced_days_in(text)
 
 
+
+# --- #513: the mail's OWN text — never the quoted reply/forward history ------------------
+# A reply quotes the earlier thread, and its dates ("Dňa ut 24. 11. 2026 … napísala(a):",
+# "*Sent:* Tuesday, November 17, 2026", "> na štvrtok 12.11") are not the day the customer
+# writes NOW. Date grounding read them as written days and held every such reply as a date
+# conflict (Foyer msg 22510, 35 holds in 30 days).
+_ATTACHMENTS_MARK = "\n\nAttachments:\n"
+_ATTRIBUTION_START = re.compile(r"^\s*(dňa|dna|on|v|am)\b", re.IGNORECASE)
+_ATTRIBUTION_VERB = re.compile(r"\b(nap[ií]sal|wrote|schrieb|napsal)", re.IGNORECASE)
+_HISTORY_MARKER = re.compile(
+    r"^\s*-{2,}\s*(original message|p[ôo]vodn[áa] spr[áa]va|forwarded message|"
+    r"preposlan[áa] spr[áa]va)", re.IGNORECASE)
+_HEADER_FROM = re.compile(r"^\s*\*?(from|od)\s*:\*?\s", re.IGNORECASE)
+_HEADER_SENT = re.compile(r"^\s*\*?(sent|odoslan[ée]|date|d[áa]tum)\s*:\*?\s", re.IGNORECASE)
+
+
+def _history_starts(lines: list[str], i: int) -> bool:
+    line = lines[i]
+    if _HISTORY_MARKER.match(line):
+        return True
+    if _ATTRIBUTION_START.match(line):
+        # the attribution often wraps: "Dňa … <mail>" / "> napísala(a):" on a later line
+        return any(_ATTRIBUTION_VERB.search(nxt) for nxt in lines[i:i + 3])
+    if _HEADER_FROM.match(line):
+        return any(_HEADER_SENT.match(nxt) for nxt in lines[i + 1:i + 3])
+    return False
+
+
+def own_text(text: str) -> str:
+    """The customer's OWN words: the envelope and the body down to the first reply/forward
+    history (an attribution line, an "Original Message" marker, an Outlook From/Sent block),
+    without any `>`-quoted line — and the attachment texts, which are always kept."""
+    text = text or ""
+    head, sep, tail = text.partition(_ATTACHMENTS_MARK)
+    lines = head.split("\n")
+    # the envelope (Subject/From before "Body:") is never reply history
+    body_at = next((i for i, ln in enumerate(lines) if ln.startswith("Body:")), 0)
+    kept: list[str] = []
+    own_body = False
+    for i, line in enumerate(lines):
+        if i > body_at and _history_starts(lines, i):
+            break
+        if line.lstrip().startswith(">"):
+            continue
+        kept.append(line)
+        if i >= body_at and line.removeprefix("Body:").strip():
+            own_body = True
+    if not own_body:
+        # nothing of its own (a bare forward / an all-quoted mail the #155 unquote kept):
+        # the quoted text IS the order — keep grounding it on that (#163/#420)
+        return text
+    return "\n".join(kept) + (sep + tail if sep else "")
+
 # --- a body that is quoted from line one is the order itself (#155) ---------
 
 _QUOTE_PREFIX = re.compile(r"^\s*(?:>\s*)+")
@@ -786,7 +839,8 @@ def date_ground_conflict(date_str: str, source: str) -> set[tuple[int, int]] | N
     claimed = _days_in(str(date_str or ""))
     if not claimed:
         return None   # unparseable — nothing to hold accountable, don't invent a reject
-    written = _days_in(source) | _range_days(source)
+    own = own_text(source)      # #513: never the quoted reply history
+    written = _days_in(own) | _range_days(own)
     if not written:
         return None   # no explicit day or range anywhere -> ordinary relative-date order
     if claimed & written:
@@ -913,7 +967,7 @@ def date_conflict(subject: str, dates: list[str], body: str = "") -> str:
         parts = re.findall(r"\d+", str(d))
         if len(parts) >= 2:
             ordered_days.add((int(parts[0]), int(parts[1])))
-    text = _body_only(body)
+    text = own_text(_body_only(body))   # #513: never the quoted reply history
     body_days = _days_in(text)
     # A mail that names the week once and then lists "Pondelok:/Utorok:/…", or states a
     # range, DERIVES its extra days from what it says — that is reading the email, not

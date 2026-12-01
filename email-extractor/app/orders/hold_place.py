@@ -38,6 +38,25 @@ def _dump_decisions(decisions) -> list[dict]:
              "unit": d.unit} for d in decisions]
 
 
+def decisions_for_release(row: dict) -> list:
+    """The decisions a held order is released with (#513). A date-conflict hold is placed
+    BEFORE product matching (`pipeline._run`, `decisions=[]`), so its stored list is empty —
+    releasing that shipped NOTHING ("Žiadnu položku sa nedalo priradiť ku karte"). The
+    stored order's items then become unmatched placeholders: `_redecide` resolves what
+    memory/catalog knows and anything still ambiguous is asked, never silently dropped."""
+    from .match import Decision
+    decisions = _load_decisions(row.get("decisions") or [])
+    if decisions:
+        return decisions
+    items = (row.get("order") or {}).get("items") or []
+    return [Decision(item_name=str(i.get("name") or ""), gtin=None, card="", confidence=0.0,
+                     rule="unmatched",
+                     note="Objednávka čakala na potvrdenie dátumu — položka sa páruje "
+                          "až pri uvoľnení.",
+                     quantity=i.get("quantity"), unit=i.get("unit") or "ks")
+            for i in items]   # a blank name too: it is asked/unaskable, never silently dropped
+
+
 def _load_decisions(rows: list[dict]):
     from .match import Decision
     return [Decision(item_name=d.get("item_name", ""), gtin=d.get("gtin"),

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 
-from .hold_place import _load_decisions, get, has_open  # noqa: F401 (used below)
+from .hold_place import _load_decisions, decisions_for_release, get, has_open  # noqa: F401
 
 log = logging.getLogger("orders.hold")
 
@@ -178,7 +178,7 @@ def _ship(conn, cfg, row: dict, upload, post, redecide: bool,
 
     matched = customer_mod.Matched(ean_edi=row["customer_ean"], name=row["customer_name"],
                                    confidence=1.0, rule="held_release", note="")
-    decisions = _load_decisions(row["decisions"])
+    decisions = decisions_for_release(row)      # #513: never an empty date-conflict hold
     if redecide:
         # #162 review finding: every CURRENT call site now passes `redecide=False` —
         # `_release_locked` redecides itself (needs the decided rules BEFORE deciding

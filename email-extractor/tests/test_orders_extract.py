@@ -234,9 +234,11 @@ def test_a_stale_quoted_order_re_dated_by_the_model_is_held_not_dropped():
     dc = result.get("date_conflict")
     assert dc and [25, 7] in [list(w) for w in dc["written"]]
     # candidate ORDER is pinned here (the model date 08.08. differs from the next-future
-    # written dates, unlike the typo case): the next-future written days come first, SOONEST
-    # first (22.08. before 25.08.), then the model's own date, then mail+7 days.
-    assert dc["candidates"] == ["22.08.2026", "25.08.2026", "08.08.2026", "10.08.2026"]
+    # written date, unlike the typo case): the next-future written day comes first, then the
+    # model's own date, then mail+7 days. #513: "22.7." only appears in the QUOTED
+    # attribution line ("> Dna 22.7.2026 napisal:"), so it is no written day of this mail
+    # any more and offers no 22.08. candidate.
+    assert dc["candidates"] == ["25.08.2026", "08.08.2026", "10.08.2026"]
     # the invented date may be OFFERED as a candidate, but is never ASSERTED as the final
     # delivery date the way the live incident's "objednávka je na 08.08.2026" did.
     assert "objednávka je na 08.08" not in json.dumps(result)
@@ -841,3 +843,63 @@ def test_date_conflict_candidates_orders_chronologically_dedups_and_filters_junk
     assert C({(1, 13), (14, 8)}, ["14.09.2026"], "2026-09-11") == ["14.09.2026", "18.09.2026"]
     # no usable mail date -> only the model's own date is offered
     assert C({(14, 8)}, ["14.09.2026"], "") == ["14.09.2026"]
+
+
+# --- #513: dates in QUOTED history are not the date the customer wrote ------------------
+
+FOYER_REPLY = (
+    "Subject: Re: objednávky Foyer\n\nFrom: r.spitova@gmail.com\n\n"
+    "Body: Dobrý deň,\n\nposielam objednávku na pečivo:\n\n4x pistaciovy croissant\n"
+    "3x toskansky slimak\n\nĎakujem\nS pozdravom Špitová\n\n"
+    "Dňa ut 24. 11. 2026 o 2:57 Romana Špitová <r.spitova@gmail.com> napísala(a):\n\n"
+    "> Dobrý deň,\n>\n> posielam objednávku na pečivo:\n> 4x pistaciovy croissant\n>\n"
+    "> Dňa ut 17. 11. 2026 o 12:09 Predaj - Slovnormal <predaj@slovnormal.sk>\n"
+    ">> *From:* Romana Špitová <r.spitova@gmail.com>\n"
+    ">> *Sent:* Tuesday, November 10, 2026 9:01 AM\n"
+    ">> *Subject:* Re: poprosím obj na štvrtok 12.11\n"
+)
+
+
+def test_a_reply_whose_only_dates_are_in_the_quoted_history_is_not_a_date_conflict():
+    """Foyer (msg 22510, 1.12.2026): the new text names no day; 10.11./17.11./24.11. only
+    appear in the quoted thread. The order was held as a date conflict (and then released
+    with no items, #513). Quoted history must not ground or contradict the new order."""
+    assert extract.date_ground_conflict("02.12.2026", FOYER_REPLY) is None
+    assert extract.date_conflict("Re: objednávky Foyer", ["02.12.2026"], body=FOYER_REPLY) == ""
+
+
+def test_a_date_written_in_the_new_text_still_counts():
+    own = FOYER_REPLY.replace("posielam objednávku na pečivo:",
+                              "posielam objednávku na pečivo na 4.12.:")
+    assert extract.date_ground_conflict("04.12.2026", own) is None
+    assert extract.date_ground_conflict("02.12.2026", own) == {(4, 12)}
+
+
+def test_own_text_keeps_the_attachments_after_dropping_the_quoted_thread():
+    text = FOYER_REPLY + "\n\nAttachments:\n===== obj.pdf =====\nDodanie 5.12.2026\n"
+    own = extract.own_text(text)
+    assert "posielam objednávku" in own and "Dodanie 5.12.2026" in own
+    assert "24. 11." not in own and "November 10" not in own and "> " not in own
+
+
+def test_own_text_keeps_a_body_that_opens_with_a_date_line():
+    text = ("Subject: Objednávka\n\nFrom: sklad@pekaren.sk\n\nBody: Od: Pekáreň Martin\n"
+            "Dátum: 4.12.2026\n10x rožok\n")
+    own = extract.own_text(text)
+    assert "4.12.2026" in own and "10x rožok" in own
+
+
+def test_own_text_of_an_all_quoted_mail_is_the_quoted_order():
+    """#163/#420: a bare forward of an old order must still ground on its quoted days."""
+    text = ("Subject: Fwd: objednávka\n\nFrom: x@y.sk\n\nBody: \n\n"
+            "> Dna 22.7.2026 napisal:\n> prosim na sobotu 25.7.:\n> 10x rozok\n")
+    assert extract.own_text(text) == text
+    assert extract.date_ground_conflict("08.08.2026", text)
+
+
+def test_own_text_cuts_a_czech_wrapped_attribution():
+    text = ("Subject: Re: obj\n\nFrom: x@y.cz\n\nBody: posílám objednávku\n5x rohlík\n\n"
+            "V út 24. 11. 2026 v 9:01 Jana Nováková\n<jana@y.cz>\nnapsala:\n"
+            "obj na 26.11.\n")
+    own = extract.own_text(text)
+    assert "5x rohlík" in own and "24. 11." not in own and "26.11." not in own
