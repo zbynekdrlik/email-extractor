@@ -76,3 +76,22 @@ number (#41, AGEL incident).
 - Never let a handler swallow an exception into `flag='error'` silently in a test: assert
   `r["flag"] != "error"` with `r.get("error")` in the message, or the next regression
   looks like a pass.
+
+## Every external OCR/render call needs a timeout — ingest is serial (#515)
+
+`main.run_once` → `_poll_folder` → `extract_attachment` runs one mail at a time. One
+`tesseract`/`pdftoppm` call that never finishes therefore stops ingest of ALL later mail,
+orders included (2.12.2026: one ordinary 2480×3508 A4 scan, ~50 min with no orders). A
+restart does not help, because the first cycle OCRs the same attachment again.
+`image_to_data(..., timeout=OCR_PAGE_TIMEOUT_S)` and `convert_from_bytes(..., timeout=
+OCR_RENDER_TIMEOUT_S)` bound it. A timed-out page ends OCR for that attachment and routes it
+to AI Vision.
+
+- Match ONLY pytesseract's own `RuntimeError("Tesseract process timeout")`, checked by exact
+  type and message. `TesseractError` is a `RuntimeError` subclass, and its stderr can contain
+  "timeout", so a substring check would swallow a real failure.
+- Live diagnosis of a stall: `ps` inside the container. The main python thread waits on a
+  long-running `tesseract` child, and the IMAP UIDNEXT has moved past our max `imap_uid`.
+- Tests: real tesseract with `OCR_PAGE_TIMEOUT_S = 0.001`, no mocks. The result dict ALWAYS
+  has an `error` key (None on success), so assert `res.get("error") is None`, never
+  `"error" not in res`.
