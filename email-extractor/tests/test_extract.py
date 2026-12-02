@@ -315,3 +315,29 @@ def test_verify_leaves_unit_price_none_when_the_mail_states_no_price():
         {"name": "rožok", "quantity": 3, "unit": "ks", "sourceQuote": "3x rožok"}]}]}
     out = verify(extracted, src)
     assert out["orders"][0]["items"][0]["unitPrice"] is None
+
+
+# --- #515: one page tesseract cannot finish must never block ingest -----------------------
+
+@pytest.mark.skipif(not _has_ocr(), reason="tesseract/poppler not installed")
+def test_ocr_page_timeout_routes_the_image_to_vision_instead_of_hanging(monkeypatch):
+    """2.12.2026: tesseract ran 50+ min on ONE A4 page and stopped all mail ingest. A page
+    that exceeds the per-page budget is abandoned (real tesseract, real timeout) and the
+    attachment goes to AI Vision — the mail is still stored, nothing raises."""
+    monkeypatch.setattr(extract, "OCR_PAGE_TIMEOUT_S", 0.001, raising=False)
+    png = _text_image("FAKTURA 12345")
+    res = extract.extract_attachment("scan.png", "image/png", png)
+    assert "error" not in res, res
+    assert res["method"] == "image-ocr"
+    assert res["needs_vision"] is True and res["flag"] == "needs_vision"
+
+
+@pytest.mark.skipif(not _has_ocr(), reason="tesseract/poppler not installed")
+def test_ocr_page_timeout_on_a_scanned_pdf_routes_it_to_vision(monkeypatch):
+    monkeypatch.setattr(extract, "OCR_PAGE_TIMEOUT_S", 0.001, raising=False)
+    img = Image.open(io.BytesIO(_text_image("OBJEDNAVKA 999", size=(1000, 700))))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PDF")
+    res = extract.extract_attachment("scanned.pdf", "application/pdf", buf.getvalue())
+    assert "error" not in res, res
+    assert res["method"] == "pdf-ocr" and res["needs_vision"] is True
