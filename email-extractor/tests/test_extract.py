@@ -370,3 +370,15 @@ def test_a_real_tesseract_error_mentioning_timeout_is_not_swallowed(monkeypatch)
     monkeypatch.setattr(pytesseract, "image_to_data", failing)
     with pytest.raises(pytesseract.TesseractError):
         extract._ocr_images([Image.new("L", (300, 300), 255)])
+
+
+def test_a_poppler_render_timeout_routes_the_pdf_to_vision(monkeypatch):
+    """Deep review #516: a hung pdftoppm must send the scan to AI Vision, not drop it as error."""
+    monkeypatch.setattr(extract, "OCR_RENDER_TIMEOUT_S", 0.001)
+    img = Image.open(io.BytesIO(_text_image("OBJEDNAVKA 999", size=(1000, 700))))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PDF")
+    res = extract.extract_attachment("scanned.pdf", "application/pdf", buf.getvalue())
+    assert res.get("error") is None, res
+    assert res["method"] == "pdf-ocr" and res["needs_vision"] is True
+    assert res["flag"] == "needs_vision"
