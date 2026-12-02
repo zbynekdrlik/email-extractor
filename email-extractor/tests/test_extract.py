@@ -341,3 +341,32 @@ def test_ocr_page_timeout_on_a_scanned_pdf_routes_it_to_vision(monkeypatch):
     res = extract.extract_attachment("scanned.pdf", "application/pdf", buf.getvalue())
     assert res.get("error") is None, res
     assert res["method"] == "pdf-ocr" and res["needs_vision"] is True
+
+
+@pytest.mark.skipif(not _has_ocr(), reason="tesseract/poppler not installed")
+def test_ocr_stops_after_the_first_timed_out_page(monkeypatch):
+    """Review #516: after one page times out the attachment goes to Vision anyway, so the
+    remaining pages are not OCR'd (else a 15-page scan could still block ingest 15 min)."""
+    import pytesseract
+    real, calls = pytesseract.image_to_data, []
+
+    def counting(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(pytesseract, "image_to_data", counting)
+    monkeypatch.setattr(extract, "OCR_PAGE_TIMEOUT_S", 0.001)
+    page = Image.open(io.BytesIO(_text_image("OBJEDNAVKA 999", size=(1000, 700)))).convert("RGB")
+    text, _conf, timed_out = extract._ocr_images([page, page.copy(), page.copy()])
+    assert timed_out and len(calls) == 1
+
+
+def test_a_real_tesseract_error_mentioning_timeout_is_not_swallowed(monkeypatch):
+    import pytesseract
+
+    def failing(*a, **kw):
+        raise pytesseract.TesseractError(1, "Error: read timeout on input")
+
+    monkeypatch.setattr(pytesseract, "image_to_data", failing)
+    with pytest.raises(pytesseract.TesseractError):
+        extract._ocr_images([Image.new("L", (300, 300), 255)])
