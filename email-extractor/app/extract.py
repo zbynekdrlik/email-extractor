@@ -16,17 +16,23 @@ Two fixes over the spike:
 from __future__ import annotations
 
 import io
+import logging
 
 OCR_LANG = "ces+slk+eng"
 OCR_CONFIG = "--oem 1 --psm 6 -c preserve_interword_spaces=1"
 OCR_DPI = 300
 OCR_MAX_PAGES = 15
+# #515: one page tesseract cannot finish blocked ALL mail ingest for 50+ min (ingest is
+# serial). A normal 300-DPI A4 page takes 2-10 s; past this budget the page is abandoned
+# and the attachment goes to AI Vision instead.
+OCR_PAGE_TIMEOUT_S = 60
 TEXT_PDF_MIN_CHARS_PER_PAGE = 50
 GARBAGE_ALPHA = 0.55
 NEEDS_VISION_CONF = 72
 MIN_IMG_BYTES = 8000
 MIN_IMG_PIXELS = 40000          # < ~200x200 = logo/icon
 BANNER_ASPECT = 3.0            # wider/taller than this = decorative banner
+log = logging.getLogger("email-extractor")
 JUNK_EXT = {"vcf", "ics", "p7s", "asc", "pgp", "gpg", "smime", "sig", "key"}
 _ALPHA_EXTRA = set(".,;:-/€%()@")
 
@@ -65,15 +71,27 @@ def _set_text(res: dict, text: str):
     res["text"] = text
 
 
-def _ocr_images(images) -> tuple[str, float]:
+def _ocr_images(images) -> tuple[str, float, bool]:
+    """OCR every page. Returns (text, mean confidence, timed_out) — `timed_out` is True when
+    at least one page exceeded OCR_PAGE_TIMEOUT_S and was abandoned (#515)."""
     import pytesseract
     from pytesseract import Output
     texts, confs = [], []
-    for img in images:
+    timed_out = False
+    for page, img in enumerate(images, start=1):
         if img.mode != "L":
             img = img.convert("L")
-        data = pytesseract.image_to_data(img, lang=OCR_LANG, config=OCR_CONFIG,
-                                          output_type=Output.DICT)
+        try:
+            data = pytesseract.image_to_data(img, lang=OCR_LANG, config=OCR_CONFIG,
+                                              output_type=Output.DICT,
+                                              timeout=OCR_PAGE_TIMEOUT_S)
+        except RuntimeError as e:
+            if "timeout" not in str(e).lower():
+                raise
+            log.warning("OCR page %d (%dx%d) exceeded %ss — abandoned, routed to AI Vision",
+                        page, img.width, img.height, OCR_PAGE_TIMEOUT_S)
+            timed_out = True
+            continue
         words = []
         for w, conf in zip(data["text"], data["conf"], strict=False):
             try:
@@ -85,7 +103,7 @@ def _ocr_images(images) -> tuple[str, float]:
                 confs.append(ci)
         texts.append(" ".join(words))
     mean_conf = round(sum(confs) / len(confs), 1) if confs else 0.0
-    return "\n".join(texts).strip(), mean_conf
+    return "\n".join(texts).strip(), mean_conf, timed_out
 
 
 def _is_decorative_image(width: int, height: int, size: int) -> str | None:
@@ -189,11 +207,11 @@ def _extract_pdf(res: dict, data: bytes) -> dict:
     res["native_garbage"] = garbage
     from pdf2image import convert_from_bytes
     imgs = convert_from_bytes(data, dpi=OCR_DPI, first_page=1, last_page=OCR_MAX_PAGES)
-    otext, conf = _ocr_images(imgs)
+    otext, conf, timed_out = _ocr_images(imgs)
     res["method"] = "pdf-ocr"
     res["ocr_conf"] = conf
     _set_text(res, otext)
-    res["needs_vision"] = (conf < NEEDS_VISION_CONF) or (len(otext) < 20)
+    res["needs_vision"] = timed_out or (conf < NEEDS_VISION_CONF) or (len(otext) < 20)
     if not res["needs_vision"]:
         res["flag"] = ("garbage_native_ocr" if garbage
                        else ("ocr_truncated" if npages > OCR_MAX_PAGES else "ok"))
@@ -208,12 +226,12 @@ def _extract_image(res: dict, data: bytes) -> dict:
     if skip:
         res.update(method="skipped", flag=skip, pages=1)
         return res
-    otext, conf = _ocr_images([img])
+    otext, conf, timed_out = _ocr_images([img])
     res["method"] = "image-ocr"
     res["ocr_conf"] = conf
     res["pages"] = 1
     _set_text(res, otext)
-    res["needs_vision"] = (conf < NEEDS_VISION_CONF) or (len(otext) < 10)
+    res["needs_vision"] = timed_out or (conf < NEEDS_VISION_CONF) or (len(otext) < 10)
     _apply_vision_gate(res)
     return res
 
