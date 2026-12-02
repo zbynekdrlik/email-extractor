@@ -26,6 +26,7 @@ OCR_MAX_PAGES = 15
 # serial). A normal 300-DPI A4 page takes 2-10 s; past this budget the page is abandoned
 # and the attachment goes to AI Vision instead.
 OCR_PAGE_TIMEOUT_S = 60
+OCR_RENDER_TIMEOUT_S = 120   # pdf -> images (poppler), all pages together
 TEXT_PDF_MIN_CHARS_PER_PAGE = 50
 GARBAGE_ALPHA = 0.55
 NEEDS_VISION_CONF = 72
@@ -86,12 +87,15 @@ def _ocr_images(images) -> tuple[str, float, bool]:
                                               output_type=Output.DICT,
                                               timeout=OCR_PAGE_TIMEOUT_S)
         except RuntimeError as e:
-            if "timeout" not in str(e).lower():
+            # pytesseract's own timeout is exactly this message; a TesseractError (a
+            # RuntimeError subclass) is a real failure and must surface, never be swallowed
+            if type(e) is not RuntimeError or str(e) != "Tesseract process timeout":
                 raise
-            log.warning("OCR page %d (%dx%d) exceeded %ss — abandoned, routed to AI Vision",
-                        page, img.width, img.height, OCR_PAGE_TIMEOUT_S)
+            log.warning("OCR page %d (%dx%d) exceeded %ss — abandoned with the remaining "
+                        "pages, routed to AI Vision", page, img.width, img.height,
+                        OCR_PAGE_TIMEOUT_S)
             timed_out = True
-            continue
+            break   # the attachment goes to Vision anyway — never spend 15 x 60 s on it
         words = []
         for w, conf in zip(data["text"], data["conf"], strict=False):
             try:
@@ -206,7 +210,8 @@ def _extract_pdf(res: dict, data: bytes) -> dict:
     # no text OR garbage -> OCR
     res["native_garbage"] = garbage
     from pdf2image import convert_from_bytes
-    imgs = convert_from_bytes(data, dpi=OCR_DPI, first_page=1, last_page=OCR_MAX_PAGES)
+    imgs = convert_from_bytes(data, dpi=OCR_DPI, first_page=1, last_page=OCR_MAX_PAGES,
+                              timeout=OCR_RENDER_TIMEOUT_S)   # #515: poppler can hang too
     otext, conf, timed_out = _ocr_images(imgs)
     res["method"] = "pdf-ocr"
     res["ocr_conf"] = conf
