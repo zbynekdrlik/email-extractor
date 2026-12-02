@@ -327,7 +327,7 @@ def test_ocr_page_timeout_routes_the_image_to_vision_instead_of_hanging(monkeypa
     monkeypatch.setattr(extract, "OCR_PAGE_TIMEOUT_S", 0.001, raising=False)
     png = _text_image("FAKTURA 12345")
     res = extract.extract_attachment("scan.png", "image/png", png)
-    assert "error" not in res, res
+    assert res.get("error") is None, res
     assert res["method"] == "image-ocr"
     assert res["needs_vision"] is True and res["flag"] == "needs_vision"
 
@@ -339,5 +339,5 @@ def test_ocr_page_timeout_on_a_scanned_pdf_routes_it_to_vision(monkeypatch):
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PDF")
     res = extract.extract_attachment("scanned.pdf", "application/pdf", buf.getvalue())
-    assert "error" not in res, res
+    assert res.get("error") is None, res
     assert res["method"] == "pdf-ocr" and res["needs_vision"] is True
