@@ -62,3 +62,22 @@ needs its own `--live` cache entry (see `orders-corpus.md`). Regression coverage
 must assert the order is KEPT + `date_conflict` present (not `orders == []`); pin the full
 candidate list on a fixture where the model date differs from the next-future written date,
 or ordering is untested (both #420 fixtures where model == next-future left it vacuous).
+
+## Ground dates on the mail's OWN text — never the quoted reply history (#513)
+
+`extract.own_text(combined_text)` is the ONLY text `date_ground_conflict` and `date_conflict`'s
+body check read written days from. It drops `>`-quoted lines and cuts the body at the first
+reply/forward attribution (`Dňa/Dna/On/V/Am … napísal(a)/wrote/napsal/schrieb`, wrapping up to
+3 lines; `---- Original/Forwarded Message`; an Outlook `From:`+`Sent:/Date:` block within 2
+lines) — but ONLY after the `Body:` line (the envelope `From:` is never history) and it keeps
+the `Attachments:` block. A mail with NO own body text (a bare forward / all-quoted mail the
+#155 unquote kept) returns the text unchanged, so the #163/#420 stale-quoted-order protection
+still grounds on the quoted days. Live incident: Foyer msg 22510 — a reply with no own date
+was held as "Dátum v maile (10.11., 17.11., 24.11.) nesedí" from the quoted thread alone.
+
+**A date-conflict hold stores `decisions=[]`** (it is placed BEFORE matching, #164). Every
+release path reads `hold.decisions_for_release(row)`, which turns the stored `order_json.items`
+into `rule="unmatched"` placeholders (blank names too) so `_redecide` resolves them from
+memory/catalog and `_ask_still_ambiguous` asks the rest. Never read `row["decisions"]` directly
+in a NEW release path — an empty list ships "Žiadnu položku sa nedalo priradiť ku karte"
+(35 of 108 holds in 30 days before #513).
