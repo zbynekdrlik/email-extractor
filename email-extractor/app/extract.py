@@ -210,9 +210,16 @@ def _extract_pdf(res: dict, data: bytes) -> dict:
     # no text OR garbage -> OCR
     res["native_garbage"] = garbage
     from pdf2image import convert_from_bytes
-    imgs = convert_from_bytes(data, dpi=OCR_DPI, first_page=1, last_page=OCR_MAX_PAGES,
-                              timeout=OCR_RENDER_TIMEOUT_S)   # #515: poppler can hang too
-    otext, conf, timed_out = _ocr_images(imgs)
+    from pdf2image.exceptions import PDFPopplerTimeoutError
+    try:
+        imgs = convert_from_bytes(data, dpi=OCR_DPI, first_page=1, last_page=OCR_MAX_PAGES,
+                                  timeout=OCR_RENDER_TIMEOUT_S)   # #515: poppler can hang too
+    except PDFPopplerTimeoutError:
+        log.warning("PDF render exceeded %ss — routed to AI Vision", OCR_RENDER_TIMEOUT_S)
+        imgs = []
+        otext, conf, timed_out = "", 0.0, True
+    else:
+        otext, conf, timed_out = _ocr_images(imgs)
     res["method"] = "pdf-ocr"
     res["ocr_conf"] = conf
     _set_text(res, otext)
