@@ -6,6 +6,7 @@ our own products, so nothing downstream would stop them. The decision is per DOC
 issuer — never by the sender: scanned supplier delivery notes must keep going through."""
 from __future__ import annotations
 
+import difflib
 import re
 from datetime import datetime
 
@@ -16,9 +17,7 @@ from . import dl_match
 _OWN_NUMBER_RE = re.compile(r"(\d{2})7\d{6}")
 
 SKIP_OUTCOME = "náš vlastný dodací list (vystavil SLOVNORMAL) — nie je príjem, bez EDI"
-REVIEW_REASON = ("Ako dodávateľ je na doklade prečítaný SLOVNORMAL (my), ale číslo nie je z nášho "
-                 "číslovania. Do ORIONu sa NEnahral — pozri, kto doklad naozaj vystavil, a "
-                 "príjem od dodávateľa zadaj ručne.")
+REVIEW_KEY = "own_issuer_not_provable"   # #495 reason key: the text carries model-read words
 
 
 def is_own_name(name: str) -> bool:
@@ -30,3 +29,23 @@ def is_own_number(doc_number: str, received: datetime) -> bool:
     """Our own numbering, of the year the mail came in (±1: turn of the year)."""
     m = _OWN_NUMBER_RE.fullmatch(re.sub(r"\s+", "", doc_number or ""))
     return m is not None and abs(int(m.group(1)) - received.year % 100) <= 1
+
+
+def may_be_own_name(printed: str) -> bool:
+    """The printed issuer is ours, unread, or a misread of ours („SL0VNORMAL", „SLOV NORMAL")."""
+    key = dl_match.supplier_name_key(printed).replace(" ", "")[:len("slovnormal")]
+    return not key or difflib.SequenceMatcher(None, key, "slovnormal").ratio() >= 0.8
+
+
+def review_reason(doc_number: str, printed: str, cmr: bool) -> str:
+    """Why a document that resolves to us as its supplier needs a human, in the sklad's words."""
+    if cmr:
+        why = "ide o CMR, kde sme skôr príjemca než dodávateľ"
+    elif not may_be_own_name(printed):
+        why = f"na doklade je ako dodávateľ napísané „{printed}“"
+    elif not (doc_number or "").strip():
+        why = "číslo dokladu sa neprečítalo"
+    else:
+        why = "číslo nie je z nášho číslovania"
+    return (f"Ako dodávateľ vyšiel SLOVNORMAL (my), ale {why}. Do ORIONu sa NEnahral — pozri, "
+            "kto doklad naozaj vystavil, a príjem od dodávateľa zadaj ručne.")

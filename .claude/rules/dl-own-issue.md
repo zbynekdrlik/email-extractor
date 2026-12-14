@@ -15,6 +15,9 @@ The office scanner (`tlaciaren@`) forwards suppliers' delivery notes AND our own
 - Own issuer, not provably ours → review, never uploaded, and decided only AFTER
   `_match_supplier`: the model may have read the BUYER (us) as the supplier, and a taught sender
   can still find the real one. A CMR is never skipped (its consignee box feeds `supplierName`).
+- That review passes NO `supplier_ean` to `_post_review`: our card identifies no real supplier, so
+  it would merge two suppliers' documents with one number into a single ❗ (same as #407 scanner).
+- Matched to our card but another issuer is printed → review too (`may_be_own_name`).
 - If CODEX ever changes our numbering, own notes show up as these reviews — extend
   `_OWN_NUMBER_RE`, do not drop the number check.
 - „Netýka sa skladu" (`dl_nonwarehouse`) does NOT stop a supplier with a matched card whose
