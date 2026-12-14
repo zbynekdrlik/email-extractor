@@ -16,6 +16,7 @@ from . import (
     dl_memory,
     dl_nonwarehouse,
     dl_not_stock,
+    dl_own_issue,
     dl_report,
     dl_snapshot,
     invoice_dedup,
@@ -104,6 +105,41 @@ def _skip_not_warehouse(conn, shadow: bool, message: dict, doc_number: str,
           rollup=False, workflow=dl_report.WORKFLOW)
     return {"outcome": "not_warehouse", "doc_number": doc_number,
            "supplier_name": supplier_name}
+
+
+def _own_issue_skip(conn, shadow: bool, message: dict, doc: dict, doc_number: str,
+                    issuer: str) -> dict | None:
+    """#519: a delivery note WE issued (our name AND our own numbering) is never a goods
+    receipt → terminal skip, like any non-warehouse document. Never for a CMR: its consignee
+    box feeds `supplierName`, so our name there means a delivery TO us."""
+    received = message.get("created_at") or datetime.now(UTC)
+    if (doc.get("source_kind") == "cmr" or not dl_own_issue.is_own_name(issuer)
+            or not dl_own_issue.may_be_own_name(doc.get("supplierName", ""))
+            or not dl_own_issue.is_own_number(doc_number, received)):
+        return None
+    log.info("DL doc %s of message %s was issued by us (%s) — not uploaded",
+             doc_number, message["message_id"], issuer)
+    return _skip_not_warehouse(conn, shadow, message, doc_number, issuer,
+                               dl_own_issue.SKIP_OUTCOME)
+
+
+def _own_issue_review(conn, shadow: bool, message: dict, doc: dict, doc_number: str,
+                      issuer: str, review, hlink: str) -> dict:
+    """#519: we came out as the supplier, but the document is not provably ours — the model may
+    have read the buyer (us) as the supplier of a real delivery. A human looks; no upload.
+    No `supplier_ean` for the once-per-DL review key: our card identifies no real supplier, so
+    two suppliers' documents with one number would share a single ❗."""
+    printed = doc.get("supplierName", "")
+    reason = dl_own_issue.review_reason(doc_number, printed, doc.get("source_kind") == "cmr")
+    log.warning("DL doc %s of message %s resolves to us (%s) but is not provably ours — review",
+                doc_number, message["message_id"], issuer)
+    review(reason, supplier_name=printed or issuer, doc_number=doc_number, history_link=hlink,
+           reason_key=dl_own_issue.REVIEW_KEY)
+    _event(conn, shadow, message["message_id"], stage="review", status="review",
+          outcome=reason, detail={"doc_number": doc_number, "supplier_name": printed}, rollup=False,
+          workflow=dl_report.WORKFLOW)
+    return {"outcome": "review", "doc_number": doc_number, "supplier_name": issuer,
+           "reason": reason}
 
 
 # --- #365: hold-instead-of-partial-ship helpers -----------------------------
@@ -321,6 +357,12 @@ def _process_document(conn, cfg, client, message: dict, doc: dict, catalog: list
                                delivery_date=delivery_date, link=link, cmr=cmr,
                                part=_doc_part(doc), key_doc_number=doc_number, post=post)
 
+    if not invoice_mode:   # an invoice passes its own duplicate gate first (#485)
+        own = _own_issue_skip(conn, shadow, message, doc, doc_number,
+                              doc.get("supplierName", ""))
+        if own is not None:
+            return own
+
     # #485: an invoice-derived document passes the duplicate gate FIRST — a credit note, an
     # older version of a re-sent invoice, or goods CODEX / our own ledger already has never
     # raise a board question nor claim (`dl_invoice`, rules in `invoice_dedup`); stale CODEX
@@ -383,6 +425,15 @@ def _process_document(conn, cfg, client, message: dict, doc: dict, catalog: list
               rollup=False, workflow=dl_report.WORKFLOW)
         return {"outcome": "review", "doc_number": doc_number, "supplier_name": "",
                "reason": reason}
+
+    # #519: the RESOLVED supplier is us — a taught sender or the document's e-mail may have
+    # found the real one despite a misread name, so only now is "not provably ours" a review
+    issuer = (supplier_decision.name if supplier_decision.matched
+              else doc.get("supplierName", ""))
+    if dl_own_issue.is_own_name(issuer):
+        return (_own_issue_skip(conn, shadow, message, doc, doc_number, issuer)
+                or _own_issue_review(conn, shadow, message, doc, doc_number, issuer,
+                                     review, hlink))
 
     # #314: is this supplier remembered as non-warehouse (the warehouse marked an earlier
     # mail "Netýka sa skladu")? Keyed on the supplier's own identity — registry EAN (when
