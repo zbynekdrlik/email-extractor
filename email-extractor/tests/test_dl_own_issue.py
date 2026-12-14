@@ -42,12 +42,12 @@ def _run(pg, tmp_path, docs, *, from_addr=SCANNER, text="dodaci list text", **an
     _attach(pg, tmp_path, "scan1", filename="scan.pdf", text=text)
     client = FakeClient({"dl_documents": [{"documents": docs}], **answers})
     uploaded, posted = [], []
-    cfg = _cfg(delivery_notes_engine="python", data_dir=str(tmp_path),
+    cfg = _cfg(delivery_notes_engine="python", delivery_notes_scanner_senders=SCANNER, data_dir=str(tmp_path),
                dashboard_base_url="http://board.test")
     assert dl_worker.tick(
         pg, cfg, client=client,
         upload=lambda c, name, content, dir_override=None: uploaded.append(name),
-        post=lambda c, h: posted.append(h)) == 1
+        post=lambda c, h: posted.append(h) or 1) == 1
     status = pg.execute(
         "SELECT proc_status FROM messages WHERE message_id='scan1'").fetchone()[0]
     return uploaded, posted, status
@@ -110,6 +110,28 @@ def test_a_cmr_naming_us_is_never_skipped_silently(pg, tmp_path):
     uploaded, posted, status = _run(pg, tmp_path, [_own_doc()], text=_CMR_TEXT,
                                     dl_supplier=[OWN_CARD], dl_item=[ITEM_MATCHED])
     assert uploaded == [] and status == "review" and len(posted) == 1
+    assert "CMR" in posted[0] and "nie je z nášho" not in posted[0]
+
+
+def test_two_deliveries_misread_as_us_with_one_number_are_both_reported(pg, tmp_path):
+    """Our own card identifies no real supplier, so it must not merge two reviews into one."""
+    _uploaded, posted, _status = _run(pg, tmp_path, [_own_doc(number="100123")],
+                                      dl_supplier=[OWN_CARD])
+    _msg(pg, mid="scan2", subject="Scan", from_addr=SCANNER)
+    _attach(pg, tmp_path, "scan2", filename="scan.pdf")
+    client = FakeClient({"dl_documents": [{"documents": [_own_doc(number="0100123")]}],
+                         "dl_supplier": [OWN_CARD]})
+    cfg = _cfg(delivery_notes_engine="python", delivery_notes_scanner_senders=SCANNER, data_dir=str(tmp_path))
+    dl_worker.tick(pg, cfg, client=client, upload=lambda *a, **k: None,
+                   post=lambda c, h: posted.append(h) or 1)
+    assert len(posted) == 2
+
+
+def test_another_printed_issuer_matched_to_our_card_is_reviewed(pg, tmp_path):
+    uploaded, posted, status = _run(pg, tmp_path, [_own_doc(name="Pekáreň Vzorová")],
+                                    dl_supplier=[OWN_CARD], dl_item=[ITEM_MATCHED])
+    assert uploaded == [] and status == "review"
+    assert len(posted) == 1 and "Pekáreň Vzorová" in posted[0]
 
 
 def test_an_unread_issuer_matched_to_our_own_card_is_stopped_too(pg, tmp_path):
@@ -131,3 +153,12 @@ def test_is_own_name(name, own):
     ("127000001", False), ("247000001", False), ("26700001", False), ("", False)])
 def test_is_own_number_is_tied_to_the_year_of_the_mail(number, own):
     assert dl_own_issue.is_own_number(number, datetime(2026, 12, 14, tzinfo=UTC)) is own
+
+
+@pytest.mark.parametrize("number,printed,cmr,expected", [
+    ("", "SLOVNORMAL", False, "číslo dokladu sa neprečítalo"),
+    ("DL-1", "SLOVNORMAL", False, "nie je z nášho číslovania"),
+    (OWN_NUMBER, "SLOVNORMAL", True, "CMR"),
+    (OWN_NUMBER, "Pekáreň Vzorová", False, "„Pekáreň Vzorová“")])
+def test_the_review_says_what_is_actually_wrong(number, printed, cmr, expected):
+    assert expected in dl_own_issue.review_reason(number, printed, cmr)
