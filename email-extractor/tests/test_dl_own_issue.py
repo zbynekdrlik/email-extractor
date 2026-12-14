@@ -1,0 +1,90 @@
+"""#519 — a delivery note WE issued (supplier = SLOVNORMAL) is never a goods receipt.
+
+The office scanner forwards both suppliers' delivery notes and our own signed ones, so the
+decision is per document, never per sender."""
+import pytest
+from test_dl_worker import (
+    ITEM_MATCHED,
+    SUPPLIER_MATCHED,
+    FakeClient,
+    _attach,
+    _cfg,
+    _dl_question_count,
+    _doc,
+    _msg,
+    _snapshot,
+)
+
+from app.orders import dl_own_issue, dl_snapshot, dl_worker
+
+SCANNER = "tlaciaren@slovnormal.sk"
+OWN_NUMBER = "267000001"
+OWN_CARD = {"matched": True, "ean_edi": "2000000000009", "name": "SLOVNORMAL, s.r.o.",
+            "matchConfidence": 0.98, "matchReason": "presná zhoda"}
+
+
+def _own_doc(number=OWN_NUMBER, name="SLOVNORMAL, s.r.o."):
+    doc = _doc(doc_number=number)["documents"][0]
+    doc.update(supplierName=name, supplierCity="Granč - Petrovce", supplierEmail="")
+    return doc
+
+
+def _run(pg, tmp_path, docs, **answers):
+    _snapshot(pg)
+    pg.execute(   # prod's supplier list carries our own card too
+        "INSERT INTO dl_supplier_snapshot (snapshot_id, ean_edi, name, emails, city) "
+        "VALUES (%s, %s, %s, '{}', 'Granč - Petrovce')",
+        (dl_snapshot.latest_snapshot_id(pg), OWN_CARD["ean_edi"], OWN_CARD["name"]))
+    _msg(pg, mid="scan1", subject="Scan", from_addr=SCANNER)
+    _attach(pg, tmp_path, "scan1", filename="scan.pdf")
+    client = FakeClient({"dl_documents": [{"documents": docs}], **answers})
+    uploaded, posted = [], []
+    cfg = _cfg(delivery_notes_engine="python", data_dir=str(tmp_path),
+               dashboard_base_url="http://board.test")
+    assert dl_worker.tick(
+        pg, cfg, client=client,
+        upload=lambda c, name, content, dir_override=None: uploaded.append(name),
+        post=lambda c, h: posted.append(h)) == 1
+    status = pg.execute(
+        "SELECT proc_status FROM messages WHERE message_id='scan1'").fetchone()[0]
+    return uploaded, posted, status
+
+
+def test_our_own_delivery_note_is_not_uploaded_and_bothers_nobody(pg, tmp_path):
+    uploaded, posted, status = _run(pg, tmp_path, [_own_doc()],
+                                    dl_supplier=[OWN_CARD], dl_item=[ITEM_MATCHED])
+    assert uploaded == [] and posted == []
+    assert status == "not_warehouse"
+    assert pg.execute("SELECT count(*) FROM desadv_sent").fetchone()[0] == 0
+    assert _dl_question_count(pg) == 0
+
+
+def test_a_suppliers_delivery_note_in_the_same_scan_still_ships(pg, tmp_path):
+    supplier_doc = _doc(doc_number="0100000077")["documents"][0]
+    uploaded, posted, status = _run(
+        pg, tmp_path, [_own_doc(), supplier_doc],
+        dl_supplier=[SUPPLIER_MATCHED], dl_item=[ITEM_MATCHED])
+    assert len(uploaded) == 1 and "0100000077" in uploaded[0]
+    assert status == "ok"
+
+
+def test_our_name_with_a_foreign_number_is_reviewed_never_lost(pg, tmp_path):
+    """The model may read the BUYER (us) as the supplier of a real delivery."""
+    uploaded, posted, status = _run(pg, tmp_path, [_own_doc(number="DL-5512")],
+                                    dl_supplier=[OWN_CARD], dl_item=[ITEM_MATCHED])
+    assert uploaded == [] and status == "review"
+    assert len(posted) == 1 and "SLOVNORMAL" in posted[0]
+
+
+def test_an_unread_issuer_matched_to_our_own_card_is_stopped_too(pg, tmp_path):
+    uploaded, _posted, status = _run(pg, tmp_path, [_own_doc(name="SL0VNORMAL, s.r.o.")],
+                                     dl_supplier=[OWN_CARD], dl_item=[ITEM_MATCHED])
+    assert uploaded == [] and status == "not_warehouse"
+
+
+@pytest.mark.parametrize("name,own", [
+    ("SLOVNORMAL, s.r.o.", True), ("SLOVNORMALs.r.o.  KE Štúrova", True),
+    ("slovnormal", True), ("SLOVNORMAL-MIX, Granč-Petrovce", True),
+    ("Pekáreň Lunys", False), ("Dodávateľ pre SLOVNORMAL, s.r.o.", False), ("", False)])
+def test_is_own_name(name, own):
+    assert dl_own_issue.is_own_name(name) is own
